@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Celestial Navigation Trainer</title>
+  <style>
+    body { margin: 0; overflow: hidden; background-color: #000; color: white; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+    #canvas-container { position: absolute; width: 100vw; height: 100vh; }
+    .ui-panel {
+      position: absolute;
+      top: 15px;
+      left: 15px;
+      background: rgba(20, 20, 30, 0.75);
+      backdrop-filter: blur(5px);
+      padding: 15px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      z-index: 10;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      width: 280px;
+    }
+    .input-group label {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 14px;
+    }
+    .input-group input[type="number"] {
+      width: 90px;
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid #555;
+      color: white;
+      padding: 5px;
+      border-radius: 4px;
+      margin-left: 10px;
+    }
+    .toggle-group label {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+    }
+    .toggle-group input[type="checkbox"] {
+      cursor: pointer;
+    }
+    .output-panel {
+      position: absolute;
+      bottom: 15px;
+      left: 15px;
+      background: rgba(20, 20, 30, 0.75);
+      backdrop-filter: blur(5px);
+      padding: 15px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      z-index: 10;
+      font-size: 14px;
+      line-height: 1.6;
+    }
+    h3 { margin: 0 0 10px 0; border-bottom: 1px solid #555; padding-bottom: 5px;}
+    .label {
+      position: absolute;
+      pointer-events: none;
+      white-space: nowrap;
+      font-size: 14px;
+      font-weight: bold;
+      background: rgba(0, 0, 0, 0.6);
+      padding: 3px 6px;
+      border-radius: 4px;
+      text-shadow: 0 0 5px black;
+    }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r152/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.132.2/examples/js/controls/OrbitControls.js"></script>
+</head>
+<body>
+
+  <div id="canvas-container"></div>
+
+  <div class="ui-panel">
+    <h3>Controls</h3>
+    <div class="toggle-group">
+      <label><input type="checkbox" id="toggleTriangle" checked> Show PZX Triangle</label>
+      <label><input type="checkbox" id="toggleLabels" checked> Show Labels</label>
+      <label><input type="checkbox" id="toggleMeridians" checked> Show Meridians/Equator</label>
+      <label><input type="checkbox" id="toggleHorizon" checked> Show Rational Horizon</label>
+    </div>
+    <hr style="border-color:#444;">
+    <div class="input-group">
+      <label>Latitude (-90 to 90): <input type="number" id="latitude" value="30" step="0.1"></label>
+      <label>Longitude (-180 to 180): <input type="number" id="longitude" value="-45" step="0.1"></label>
+      <label>Declination (-23.5 to 23.5): <input type="number" id="declination" value="15" step="0.1"></label>
+      <label>GHA (0 to 360): <input type="number" id="gha" value="60" step="0.1"></label>
+    </div>
+  </div>
+
+  <div class="output-panel" id="calc-output" style="display: block;">
+    <h3>Sight Reduction</h3>
+    <p>LHA: <span id="lhaOutput">--</span></p>
+    <p>Hc (Computed Alt): <span id="hcOutput">--</span></p>
+    <p>Zn (Azimuth): <span id="znOutput">--</span></p>
+  </div>
+
+  <script>
+    let scene, camera, renderer, controls, celestialGroup;
+    let pLabel, zLabel, xLabel;
+
+    function init() {
+      // --- Scene Setup ---
+      scene = new THREE.Scene();
+      camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(window.devicePixelRatio); // For high-res screens
+      document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+      controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      camera.position.z = 2.5;
+
+      // Lighting
+      scene.add(new THREE.AmbientLight(0xcccccc, 1.5));
+      scene.add(new THREE.DirectionalLight(0xffffff, 1));
+
+      // Group for all celestial objects
+      celestialGroup = new THREE.Group();
+      scene.add(celestialGroup);
+
+      // Create HTML labels
+      pLabel = createLabelElement('P', 'red');
+      zLabel = createLabelElement('Z', 'lime');
+      xLabel = createLabelElement('X', 'cyan');
+
+      // Event listeners
+      document.querySelectorAll('input').forEach(input => {
+        input.addEventListener('input', drawCelestial);
+      });
+      
+      drawCelestial();
+      animate();
+    }
+
+    // --- Helper Functions ---
+    const degToRad = (deg) => deg * Math.PI / 180;
+    const radToDeg = (rad) => rad * 180 / Math.PI;
+
+    // Converts celestial coordinates to a 3D vector.
+    // In our system: Y is North Pole, Z is toward 0° Long, X is toward 90° E Long
+    function celestialToVector(lat, lon) {
+      const phi = degToRad(90 - lat); // Co-latitude
+      const theta = degToRad(-lon); // Longitude
+      const x = Math.sin(phi) * Math.cos(theta);
+      const y = Math.cos(phi);
+      const z = Math.sin(phi) * Math.sin(theta);
+      return new THREE.Vector3(x, y, z);
+    }
+    
+    // Creates a great circle arc between two points on the sphere
+    function createArc(start, end, color = 0xffa500, radius = 1.005) {
+      const points = [];
+      for (let i = 0; i <= 32; i++) {
+        const t = i / 32;
+        points.push(new THREE.Vector3().copy(start).slerp(end, t).normalize().multiplyScalar(radius));
+      }
+      const geometry = new THREE.BufferGeometry().setFromPoints(points);
+      return new THREE.Line(new THREE.LineBasicMaterial({ color, linewidth: 2 }), geometry);
+    }
+
+    // Creates a spherical marker
+    function createMarker(position, color = 0xffffff, size = 0.02) {
+      const geometry = new THREE.SphereGeometry(size, 16, 16);
+      const material = new THREE.MeshBasicMaterial({ color });
+      const marker = new THREE.Mesh(geometry, material);
+      marker.position.copy(position);
+      return marker;
+    }
+
+    // --- Label Management ---
+    function createLabelElement(text, color) {
+      const labelDiv = document.createElement('div');
+      labelDiv.className = 'label';
+      labelDiv.textContent = text;
+      labelDiv.style.color = color;
+      document.body.appendChild(labelDiv);
+      return labelDiv;
+    }
+
+    function updateLabelPosition(labelElement, object) {
+      const showLabels = document.getElementById('toggleLabels').checked;
+      if (!object || !showLabels) {
+        labelElement.style.display = 'none';
+        return;
+      }
+      labelElement.style.display = 'block';
+      const vector = new THREE.Vector3().setFromMatrixPosition(object.matrixWorld).project(camera);
+      const x = (vector.x * 0.5 + 0.5) * window.innerWidth;
+      const y = (-vector.y * 0.5 + 0.5) * window.innerHeight;
+      labelElement.style.transform = `translate(-50%, -120%) translate(${x}px,${y}px)`;
+    }
+    
+    // --- Main Drawing Logic ---
+    function drawCelestial() {
+      // Clear previous objects
+      while(celestialGroup.children.length > 0){ 
+          celestialGroup.remove(celestialGroup.children[0]); 
+      }
+
+      const lat = parseFloat(document.getElementById('latitude').value);
+      const lon = parseFloat(document.getElementById('longitude').value);
+      const dec = parseFloat(document.getElementById('declination').value);
+      const gha = parseFloat(document.getElementById('gha').value);
+      
+      const showTriangle = document.getElementById('toggleTriangle').checked;
+      const showMeridians = document.getElementById('toggleMeridians').checked;
+      const showHorizon = document.getElementById('toggleHorizon').checked;
+
+      // Celestial Sphere
+      celestialGroup.add(new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), new THREE.MeshBasicMaterial({ color: 0x0a0a2a, wireframe: true, transparent: true, opacity: 0.3 })));
+
+      // Calculate LHA (Local Hour Angle)
+      const LHA = (gha + lon + 360) % 360;
+
+      // Define P, Z, X vectors
+      const P_vec = new THREE.Vector3(0, 1, 0); // North Celestial Pole
+      const Z_vec = celestialToVector(lat, lon); // Observer's Zenith
+      const X_vec = celestialToVector(dec, gha); // Celestial Body's Geographic Position
+
+      // Markers
+      const pMarker = createMarker(P_vec, 0xff4444); // P = Red
+      const zMarker = createMarker(Z_vec, 0x44ff44); // Z = Green
+      const xMarker = createMarker(X_vec, 0x44aaff); // X = Blue
+      celestialGroup.add(pMarker, zMarker, xMarker);
+      
+      updateLabelPosition(pLabel, pMarker);
+      updateLabelPosition(zLabel, zMarker);
+      updateLabelPosition(xLabel, xMarker);
+      
+      // PZX Triangle
+      if (showTriangle) {
+        celestialGroup.add(createArc(P_vec, Z_vec));
+        celestialGroup.add(createArc(Z_vec, X_vec));
+        celestialGroup.add(createArc(P_vec, X_vec));
+      }
+
+      // Meridians and Equator
+      if (showMeridians) {
+        const equator = new THREE.Mesh(
+          new THREE.TorusGeometry(1.001, 0.004, 8, 128),
+          new THREE.MeshBasicMaterial({ color: 0xcccccc, side: THREE.DoubleSide })
+        );
+        equator.rotation.x = Math.PI / 2;
+        celestialGroup.add(equator); // Celestial Equator
+        celestialGroup.add(createArc(P_vec, new THREE.Vector3(0, -1, 0), 0x555555)); // Prime Meridian (Visual)
+      }
+      
+      // Rational Horizon
+      if (showHorizon) {
+        const horizon = new THREE.Mesh(
+          new THREE.TorusGeometry(1.001, 0.004, 8, 128),
+          new THREE.MeshBasicMaterial({ color: 0x00ffff, side: THREE.DoubleSide })
+        );
+        horizon.lookAt(Z_vec);
+        celestialGroup.add(horizon);
+      }
+      
+      // --- Sight Reduction Calculations ---
+      const latRad = degToRad(lat);
+      const decRad = degToRad(dec);
+      const LHARad = degToRad(LHA);
+      
+      const sinHc = Math.sin(latRad) * Math.sin(decRad) + Math.cos(latRad) * Math.cos(decRad) * Math.cos(LHARad);
+      const Hc = radToDeg(Math.asin(sinHc));
+      
+      const Y = Math.sin(LHARad);
+      const X = Math.cos(LHARad) * Math.sin(latRad) - Math.tan(decRad) * Math.cos(latRad);
+      const Zn = (radToDeg(Math.atan2(Y, X)) + 360) % 360;
+      
+      // Update UI Display
+      document.getElementById('lhaOutput').innerText = LHA.toFixed(2) + '°';
+      document.getElementById('hcOutput').innerText = isNaN(Hc) ? '--' : Hc.toFixed(2) + '°';
+      document.getElementById('znOutput').innerText = isNaN(Zn) ? '--' : Zn.toFixed(2) + '°';
+    }
+    
+    function animate() {
+      requestAnimationFrame(animate);
+      controls.update();
+      celestialGroup.rotation.y += 0.0005; // slow rotation
+      drawCelestial(); // Redraw on every frame to keep labels updated
+      renderer.render(scene, camera);
+    }
+
+    window.onresize = () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    };
+
+    init();
+  </script>
+</body>
+</html>
